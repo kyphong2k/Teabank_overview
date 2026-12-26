@@ -4762,17 +4762,28 @@ async function loadRoom(){ await loadPeople();
  const rg=new T.RingGeometry(.2,.27,48), rd=new T.CircleGeometry(.2,48); PN.forEach((p,i)=>{const q=new T.Group(); q.add(new T.Mesh(rg,new T.MeshBasicMaterial({color:'#fff',transparent:true,opacity:.95,depthWrite:false,toneMapped:false})),new T.Mesh(rd,new T.MeshBasicMaterial({color:'#ffdd00',transparent:true,opacity:.38,depthWrite:false,toneMapped:false}))); q.rotation.x=-Math.PI/2; q.position.set(p.x,.135,p.z); q.children.forEach(c=>c.renderOrder=5); rings.push(q); inScene.add(q);});
 }
 const PANO_MAX=Math.min(R.capabilities.maxTextureSize,touch?4096:8192), KEEP=touch?2:4;   // ảnh 8192 chiếm 134 MB GPU: điện thoại dùng bản 4096 và chỉ giữ 2 ảnh
-async function panoBitmap(b64){ // giải nén ở luồng nền để không khựng hình; trả về [ảnh, flipY]
+async function panoBitmap(b64,max){ // giải nén ở luồng nền để không khựng hình; trả về [ảnh, flipY]
  const blob=new Blob([Uint8Array.from(atob(b64),c=>c.charCodeAt(0))],{type:'image/webp'});
- try{ let m=await createImageBitmap(blob,{imageOrientation:'flipY',premultiplyAlpha:'none'}); if(m.width>PANO_MAX){const n=await createImageBitmap(m,{resizeWidth:PANO_MAX,resizeHeight:PANO_MAX/2,resizeQuality:'high'});m.close();m=n;} return [m,false]; }
- catch(e){ const u=URL.createObjectURL(blob),im=new Image(); im.src=u; await im.decode(); const c=document.createElement('canvas'); c.width=Math.min(im.width,PANO_MAX); c.height=c.width/2; c.getContext('2d').drawImage(im,0,0,c.width,c.height); URL.revokeObjectURL(u); return [c,true]; } }
+ try{ const nho={resizeWidth:max,resizeHeight:max/2,resizeQuality:'high'};
+  let m=await createImageBitmap(blob,{imageOrientation:'flipY',premultiplyAlpha:'none',...(max<8192&&nho)}); if(m.width>max){const n=await createImageBitmap(m,nho);m.close();m=n;} return [m,false]; }
+ catch(e){ const u=URL.createObjectURL(blob),im=new Image(); im.src=u; await im.decode(); const c=document.createElement('canvas'); c.width=Math.min(im.width,max); c.height=c.width/2; c.getContext('2d').drawImage(im,0,0,c.width,c.height); URL.revokeObjectURL(u); return [c,true]; } }
 // Giải nén một ảnh 8192 tốn hơn 130 MB: điện thoại làm lần lượt từng ảnh, chạy song song dễ hụt bộ nhớ làm mất nền
 let queue=Promise.resolve();
-function decodePano(i){ const run=()=>panoBitmap($('pano'+i).textContent.trim()); if(!touch)return run(); const p=queue.then(run); queue=p.catch(()=>{}); return p; }
+function decodePano(i,max){ const run=()=>panoBitmap($('pano'+i).textContent.trim(),max); if(!touch)return run(); const p=queue.then(run); queue=p.catch(()=>{}); return p; }
+function onGPU(t,w,h){ // đọc lại vài điểm của texture: ảnh phòng thật không bao giờ đen tuyệt đối
+ const gl=R.getContext(), fb=gl.createFramebuffer(), px=new Uint8Array(4); let ok=false;
+ gl.bindFramebuffer(gl.FRAMEBUFFER,fb); gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,R.properties.get(t).__webglTexture,0);
+ if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE)for(const u of [.1,.35,.6,.85]){ gl.readPixels(w*u|0,h>>1,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px); if(px[0]+px[1]+px[2]>0)ok=true; }
+ gl.deleteFramebuffer(fb); R.resetState(); return ok; }
 function panoTex(i){ // nạp ảnh 360° khi cần, chỉ giữ vài ảnh gần nhất trong bộ nhớ GPU
  if(texs.has(i)){const t=texs.get(i);texs.delete(i);texs.set(i,t);return t;}
- const p=decodePano(i).then(async([src,flip])=>{ if(i!==tour.a&&i!==tour.b)while(walk||fly)await new Promise(r=>setTimeout(r,60));   // nạp sẵn thì chờ camera dừng rồi mới đưa lên GPU
-  const t=new T.Texture(src); t.flipY=flip; t.minFilter=t.magFilter=T.LinearFilter; t.generateMipmaps=false; t.wrapS=T.RepeatWrapping; t.needsUpdate=true; t.onUpdate=()=>{src.close?.();t.onUpdate=null;}; R.initTexture(t); return t; });
+ const p=(async()=>{ let t;
+  // webview thiếu bộ nhớ (Zalo...) có thể cho ra ảnh đen mà không báo lỗi: kiểm tra, nạp lại, lần cuối dùng ảnh nhỏ hơn
+  for(const [cho,max] of [[0,PANO_MAX],[500,PANO_MAX],[1500,PANO_MAX/2]]){ if(cho)await new Promise(r=>setTimeout(r,cho));
+   const [src,flip]=await decodePano(i,max); if(i!==tour.a&&i!==tour.b)while(walk||fly)await new Promise(r=>setTimeout(r,60));   // nạp sẵn thì chờ camera dừng rồi mới đưa lên GPU
+   const w=src.width,h=src.height; t?.dispose(); t=new T.Texture(src); t.flipY=flip; t.minFilter=t.magFilter=T.LinearFilter; t.generateMipmaps=false; t.wrapS=T.RepeatWrapping; t.needsUpdate=true; t.onUpdate=()=>{src.close?.();t.onUpdate=null;}; R.initTexture(t);
+   if(onGPU(t,w,h))return t; console.warn('ảnh 360° '+i+' chưa lên được GPU'); }
+  texs.delete(i); return t; })();   // vẫn hỏng thì không giữ lại, lần sau nạp mới
  texs.set(i,p); for(const k of [...texs.keys()])if(texs.size>KEEP&&k!==i&&k!==tour.a&&k!==tour.b&&k!==tour.cur){texs.get(k).then(t=>t.dispose());texs.delete(k);} return p;
 }
 function depthCube(i){ if(cubes.has(i))return cubes.get(i); const rt=new T.WebGLCubeRenderTarget(touch?256:512,{type:T.HalfFloatType,minFilter:T.NearestFilter,magFilter:T.NearestFilter}),cc=new T.CubeCamera(.03,80,rt),s=new T.Scene(),me=new T.Mesh(room.geometry,distMat);
