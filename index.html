@@ -4462,7 +4462,7 @@ const T=T3, $=id=>document.getElementById(id), cv=$('stage');
 const calm=matchMedia('(prefers-reduced-motion:reduce)').matches, touch=matchMedia('(pointer:coarse)').matches;
 
 // TẠM: ẩn hết điều khiển (giữ logo), luôn tự xoay và luôn vẽ nét để record màn hình. Đổi thành false để trả lại như cũ
-const QUAY=true; document.body.classList.toggle('quay',QUAY);
+const QUAY=false; document.body.classList.toggle('quay',QUAY);
 
 /* ========== 1. RENDERER, TRỜI, ÁNH SÁNG ========== */
 let R;
